@@ -804,6 +804,30 @@ async function addEmployee() {
   const button=$('#addEmployee'); button.disabled=true;
   let secondaryApp=null, secondaryAuth=null, created=null;
   try {
+    // Primero buscamos el perfil existente. Si estaba desactivado, se reactiva
+    // el mismo documento (mismo UID), sin crear otra cuenta ni tocar historiales.
+    const employeeCollection = TC.collection(TC.db, 'employees');
+    const searches = await Promise.all([
+      TC.getDocs(TC.query(employeeCollection, TC.where('username', '==', username))),
+      ...(uname(username) !== username ? [TC.getDocs(TC.query(employeeCollection, TC.where('username', '==', uname(username))))] : [])
+    ]);
+    const matches = new Map();
+    searches.forEach(snapshot => snapshot.docs.forEach(docSnap => matches.set(docSnap.id, docSnap)));
+    const existing = [...matches.values()].find(docSnap => docSnap.data().active === false);
+    const alreadyActive = [...matches.values()].find(docSnap => docSnap.data().active !== false);
+
+    if (existing) {
+      await TC.setDoc(TC.doc(TC.db, 'employees', existing.id), { active: true }, { merge: true });
+      for(const id of ['newName','newDept','newUsername','newPin']) $('#'+id).value='';
+      showError('✓ Empleado reactivado correctamente. Se conservó su UID, contraseña, asistencias y todo su historial de pagos.');
+      return;
+    }
+    if (alreadyActive) {
+      alert('Este empleado ya está activo. No se creó otro usuario ni se modificó su información.');
+      return;
+    }
+
+    // Solo se crea una cuenta nueva cuando no existe un perfil previo en Firestore.
     secondaryApp=TC.initializeApp(window.TIMECORE_FIREBASE_CONFIG,'timecore-create-employee');
     secondaryAuth=TC.getAuth(secondaryApp);
     created=await TC.createUserWithEmailAndPassword(secondaryAuth,loginEmail(username),password);
@@ -811,7 +835,10 @@ async function addEmployee() {
     for(const id of ['newName','newDept','newUsername','newPin']) $('#'+id).value='';
     showError('✓ Empleado agregado correctamente.');
   } catch(err) {
-    alert('No se pudo agregar el empleado: '+errorText(err)+(created?'\nSe creó la cuenta de acceso, pero no el perfil. No vuelvas a crearla sin revisar Firebase.':''));
+    const detail = err?.code === 'auth/email-already-in-use'
+      ? ' La cuenta de acceso ya existe, pero no se encontró un perfil de empleado con ese nombre de usuario. No se creó ni eliminó ninguna cuenta. Revisa el documento original en Firestore antes de continuar.'
+      : '';
+    alert('No se pudo agregar el empleado: '+errorText(err)+detail+(created?'\nSe creó la cuenta de acceso, pero no el perfil. No vuelvas a crearla sin revisar Firebase.':''));
   } finally {
     if(secondaryAuth) try {await TC.signOut(secondaryAuth)}catch(_){}
     if(secondaryApp) try {await TC.deleteApp(secondaryApp)}catch(_){}
